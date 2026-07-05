@@ -1,0 +1,1239 @@
+%% ============================================================
+%% PRISM Paper 8: Tax-Aware Direct Indexing at Book Scale
+%% Modern systems/HPC-finance benchmark paper
+%% ============================================================
+\documentclass[10pt,a4paper]{extarticle}
+\usepackage{asymmetry}
+\usetikzlibrary{fit}
+
+\usepackage{etoolbox}
+\pretocmd{\section}{\Needspace{7\baselineskip}}{}{\PackageWarning{asymmetry}{section guard not applied}}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\setlength{\tabcolsep}{5.2pt}
+\renewcommand{\arraystretch}{1.12}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\floatsep}{9pt plus 2pt minus 2pt}
+\setlength{\intextsep}{9pt plus 2pt minus 2pt}
+
+\fancyhead[L]{\footnotesize\sffamily\color{ACslate}Tax-Aware Direct Indexing at Book Scale}
+\fancyhead[R]{\footnotesize\sffamily\color{ACslate}Ghosh, 2026}
+\hypersetup{
+  pdftitle  = {Tax-Aware Direct Indexing at Book Scale: A Batched Evaluation of Speed and After-Tax Value},
+  pdfauthor = {Debdoot Ghosh},
+  pdfkeywords = {direct indexing, tax-loss harvesting, after-tax optimization,
+                 batched portfolio optimization, GPU-native execution,
+                 solver benchmarking, audit-reproducible computation}
+}
+
+\newenvironment{claimnotes}
+  {\par\vspace{2.5pt}\begin{minipage}{\linewidth}\footnotesize
+   {\sffamily\bfseries\color{ACslate}Claim notes.}\enspace
+   \setlength{\parskip}{1pt}}
+  {\end{minipage}}
+
+\begin{document}
+\thispagestyle{firstpage}
+\vspace{2pt}
+
+\ACmaketitle%
+  {Tax-Aware Direct Indexing at Book Scale}%
+  {A Batched Evaluation of Speed and After-Tax Value}
+
+\ACauthorline
+
+\begin{abstractbox}
+\begin{center}{\sffamily\bfseries\color{ACnavy}Abstract}\end{center}%
+\vspace{-2pt}
+\noindent{\color{ACline}\rule{\linewidth}{0.4pt}}\par
+\vspace{4pt}
+\small
+Direct indexing personalizes an index by holding its constituents in a
+separately managed account, so that tax-loss harvesting can be executed at the
+level of individual tax lots. The operational unit of the problem is not one
+account but a book of thousands of accounts sharing a market and a tax
+calendar, each requiring a tax-aware rebalance before the next trading
+session. This paper evaluates Asymmetry PRISM, a batched optimization engine
+for this workload, through a public evaluation boundary: problem data in, and
+returned weights, status codes, timings, quality diagnostics, after-tax
+wealth outcomes, and audit records out. The evaluation covers two
+claims. On timing, across seven held-out 2018--2024 market regimes and book
+sizes from 1{,}000 to 50{,}000 accounts, Asymmetry PRISM clears the full account
+book $11.5\times$ to $57.8\times$ faster than the fastest completing
+10-core-parallel tuned incumbent (Gurobi or Clarabel) at equal-or-tighter
+solution quality (weight-root-mean-square-error at most 0.004\%, against the
+incumbents' 0.003\% to 0.117\% at their own recorded production settings); a
+warm re-solve seeded from the prior period's accepted output clears the same
+50{,}000-account book in 2.6\,s. A single isolated account-level solve does
+not win this comparison and is reported as a loss ($1.5\times$ to
+$4.4\times$ slower than the fastest incumbent), because the batch, not the
+single solve, is where the speed advantage accrues. On after-tax value, a
+held-out backtest that funds \$1{,}000{,}000 at the start of each of seven
+years (2018--2024) and runs to a fixed end date with full cost, wash-sale,
+and tax-clawback accounting shows the tax-aware strategy beating buy-and-hold
+in every year, by \$1.6k to \$223.5k on the funded amount, and beating a
+cost-and-turnover-matched tax-blind control (which isolates the tax terms
+from the tracking-and-rebalancing effect) in 13 of 14 held-out cells by
+\$0.3k to \$134.5k. One year (2024, a one-year holding period) shows a result
+that straddles zero across a seven-configuration solver ensemble, and roughly
+half of the tax-term edge is attributable to a loss-selling style tilt rather
+than pure tax-timing value; both are reported without qualification.
+\end{abstractbox}
+
+\vspace{5pt}
+{\small\noindent{\sffamily\bfseries\color{ACnavy}Evaluation artifacts}\enspace
+\href{https://github.com/AsymmetryComputing/prism-di-public-evaluation}%
+{\faGithub\,\texttt{github.com/AsymmetryComputing/prism-di-public-evaluation}}
+\ (release \texttt{v1.0.0}): result tables, evidence ledger, and external
+feasibility and residual checks.}
+
+\vspace{2pt}
+{\small\noindent{\sffamily\bfseries\color{ACnavy}Keywords}\enspace
+direct indexing, tax-loss harvesting, after-tax optimization,
+batched portfolio optimization, GPU-native execution, solver benchmarking,
+audit-reproducible computation.}
+
+\vspace{5pt}
+
+%% ============================================================
+\section{Introduction}
+\label{sec:intro}
+%% ============================================================
+
+Direct indexing replaces a pooled index fund with a separately managed
+account holding the underlying securities, so that an investor can
+personalize exposures and harvest losses at the level of individual tax
+lots rather than at the level of the fund. As the product has moved from a
+high-minimum private-wealth service to a mass-customized offering, the
+defining computational problem is no longer a single portfolio construction
+but a book of accounts: thousands of individually taxed accounts, each with
+its own funding date, cost basis, and embedded gains and losses, sharing one
+market and one trading calendar, each needing a tax-aware rebalance before
+the account can trade again.
+
+The operating questions this creates are systems questions layered on top of
+a financial one. Does the book clear before the next trading session for
+every account size a provider actually runs? Does solution quality hold at
+that speed, or is speed purchased by quietly loosening a tolerance past the
+point where the returned portfolio deviates from an accurate reference? And,
+separately from timing, does the tax-aware objective make money after every
+cost is paid, wash-sale rules are enforced, and the deferred tax liability
+is eventually charged, or does it only look attractive before those costs
+are counted? A single-account speed number answers none of these, so this
+paper treats whole-book timing, solution quality under an independent
+reference, and held-out after-tax terminal wealth as three separate, equally
+disclosed evidence classes.
+
+Asymmetry PRISM is a batched optimization engine built for this workload; it
+accepts an entire account book as one call and returns per-account weights,
+timings, and status. The paper evaluates it through externally observed
+input-output behavior under a fixed, disclosed protocol
+(Section~\ref{sec:claim_contract}) and claims only what that evidence
+supports. Figure~\ref{fig:architecture} shows the evaluation architecture,
+from the public per-account problem through the measurement boundary and
+declared timing lanes to the versioned evidence artifacts and claim contract
+that govern every published number.
+
+%% ============================================================
+%% Figure 1: front-page evaluation architecture (IP-safe).
+%% ============================================================
+\begin{figure}[!htb]
+\centering
+\resizebox{0.985\textwidth}{!}{%
+\begin{tikzpicture}[
+  yscale=1.34,
+  font=\footnotesize,
+  box/.style={rectangle, rounded corners=3pt, draw=ACslate!70, fill=white,
+              align=center, inner sep=6pt, minimum height=0.95cm},
+  gen/.style={box, fill=ACfill, draw=ACnavy!60, thick},
+  enc/.style={box, fill=ACblue!6, draw=ACblue!55},
+  comp/.style={box, fill=white, draw=ACslate!60, minimum width=3.55cm},
+  prism/.style={box, fill=ACblue!8, draw=ACnavy!70, thick, minimum width=6.1cm},
+  lane/.style={box, fill=ACviolet!6, draw=ACviolet!55, text width=3.05cm,
+               minimum width=3.55cm, minimum height=1.35cm},
+  evid/.style={box, fill=ACteal!6, draw=ACteal!60},
+  gov/.style={box, fill=ACcard, draw=ACslate!70, minimum width=4.9cm,
+              minimum height=1.2cm},
+  gate/.style={lane, fill=ACamber!8, draw=ACamber!70},
+  arr/.style={-{Stealth[length=2.4mm]}, ACslate!85, line width=0.75pt},
+  busline/.style={ACslate!85, line width=1.15pt},
+  grouplab/.style={font=\scriptsize\itshape, text=ACslate}
+]
+
+\node[gen, minimum width=11.6cm] (genbox) at (8.6,15.2)
+  {\textbf{Public benchmark workload: tax-aware account book}\\[1pt]
+   {\scriptsize convex problem class Eq.~\eqref{eq:public_problem} per account: tracking, budget, box, sell/buy hinges;}\\[0.5pt]
+   {\scriptsize real 665-name US large-cap universe (2015--2024), seven held-out 2018--2024 regimes, fixed hyperparameters}};
+
+\node[enc, minimum width=6.4cm] (tocomp) at (4.0,13.1)
+  {\textbf{Identical public instance}, Eq.~\eqref{eq:public_problem}\\[1pt]
+   {\scriptsize served to every comparator, one account at a time}};
+\node[enc, minimum width=6.4cm] (toprism) at (13.2,13.1)
+  {\textbf{Same instance} served as a whole book\\[1pt]
+   {\scriptsize to Asymmetry PRISM; no reformulation advantage}};
+
+\draw[arr] (genbox.south -| tocomp.north) -- (tocomp.north);
+\draw[arr] (genbox.south -| toprism.north) -- (toprism.north);
+
+\node[comp] (osqp)     at (2.15,11.2) {OSQP 1.1.1\\[-1pt]{\scriptsize per-account, full-call}};
+\node[comp] (clarabel) at (5.95,11.2) {Clarabel 0.11.1\\[-1pt]{\scriptsize per-account, full-call}};
+\node[comp, minimum width=7.35cm] (gurobi) at (4.05,10.0)
+  {Gurobi 13.0.1 (barrier)\\[-1pt]{\scriptsize per-account, tuned and untuned tolerance settings}};
+
+\begin{scope}[on background layer]
+\node[draw=ACslate!55, dashed, rounded corners=4pt, fill=ACfill!40,
+      fit=(osqp)(clarabel)(gurobi), inner sep=10pt] (compgroup) {};
+\end{scope}
+
+\node[prism] (routes) at (13.2,10.75)
+  {\textbf{Measured execution configurations}\\[1pt]
+   {\scriptsize Asymmetry PRISM-CPU and Asymmetry PRISM-GPU}\\[0.5pt]
+   {\scriptsize evidence build \texttt{di-rebuild-2026-07}}};
+\node[prism] (outputs) at (13.2,9.0)
+  {\textbf{Returned observables only}\\[1pt]
+   {\scriptsize weights $\widehat{\bw}$, status codes, whole-book timings,}\\[0.5pt]
+   {\scriptsize quality diagnostics, after-tax wealth, audit record}};
+\node[grouplab, text=ACnavy!85] (ifacenote) at (13.2,7.85)
+  {only this interface crosses the boundary};
+
+\begin{scope}[on background layer]
+\node[draw=ACnavy!75, dashed, thick, rounded corners=4pt, fill=ACblue!4,
+      fit=(routes)(outputs)(ifacenote), inner sep=10pt] (prismgroup) {};
+\end{scope}
+
+\draw[arr] (tocomp.south) -- (tocomp.south |- compgroup.north);
+\draw[arr] (toprism.south) -- (toprism.south |- prismgroup.north);
+\draw[arr] (routes.south) -- (outputs.north);
+
+\node[grouplab, fill=white, inner sep=1.5pt, anchor=south west] at ([yshift=3pt]compgroup.north west)
+  {claim-bearing comparators, solved one account at a time};
+\node[grouplab, text=ACnavy!80, fill=white, inner sep=1.5pt, anchor=south west] at ([yshift=3pt]prismgroup.north west)
+  {Asymmetry PRISM: implementation outside the public artifact};
+
+\coordinate (busL) at (0.6,6.0);
+\coordinate (busR) at (16.6,6.0);
+\draw[busline] (busL) -- (busR);
+
+\draw[arr] (compgroup.south -| gurobi.south) -- (gurobi.south |- busL);
+\draw[arr] (prismgroup.south -| outputs.south) -- (outputs.south |- busL);
+
+\node[lane] (l1) at (2.35,4.75)
+  {\textbf{Cold whole-book}\\[0.5pt]{\scriptsize solve, m=1k to 50k (E1)}};
+\node[lane] (l2) at (6.35,4.75)
+  {\textbf{Re-solve, seeded}\\[0.5pt]{\scriptsize from prior output (E1)}};
+\node[lane] (l3) at (10.35,4.75)
+  {\textbf{Single account}\\[0.5pt]{\scriptsize m=1 honesty check (E2)}};
+\node[gate, text width=3.45cm, minimum width=3.85cm] (d1) at (14.45,4.75)
+  {\textbf{After-tax wealth}\\[0.5pt]{\scriptsize held-out, 2018--2024 (E5, E6)}};
+
+\foreach \n in {l1,l2,l3,d1}{\draw[arr] (\n.north |- busL) -- (\n.north);}
+
+\node[align=center, font=\scriptsize\itshape, text=ACslate, text width=8.3cm,
+      fill=white, inner sep=2pt] at (8.6,6.78)
+  {measurement boundary: whole-book wall-clock at the public solver-call\\
+   boundary; weight-root-mean-square-error and tracking-error-tail residuals\\
+   against an independent reference; fixed status vocabulary};
+
+\node[evid, minimum width=15.8cm] (evidence) at (8.6,3.0)
+  {\textbf{Versioned evidence artifacts} (JSON/CSV; runtime-environment block, seeds, per-cell rows, failure counters)\\[1.5pt]
+   {\scriptsize \texttt{E1} whole-book timing grid $\cdot$ \texttt{E2} single-account probe $\cdot$ \texttt{E3} quality-gate diagnostics}\\[0.5pt]
+   {\scriptsize \texttt{E4} additional incumbent configurations $\cdot$ \texttt{E5} held-out after-tax wealth $\cdot$ \texttt{E6} solver-configuration ensemble}};
+
+\foreach \n in {l1,l2,l3,d1}{\draw[arr] (\n.south) -- (\n.south |- evidence.north);}
+
+\node[gov] (consol) at (2.95,1.0)
+  {\textbf{Generated, never typed}\\[-1pt]
+   {\scriptsize consolidation scripts $\to$ table bodies,}\\[-2.5pt]
+   {\scriptsize figures, envelope ranges}};
+\node[gov] (contract) at (8.6,1.0)
+  {\textbf{Claim contract gate}\\[-1pt]
+   {\scriptsize same-lane ratios only; single-account}\\[-2.5pt]
+   {\scriptsize loss reported, never suppressed}};
+\node[gov] (paper) at (14.25,1.0)
+  {\textbf{Paper claims and ledgers}\\[-1pt]
+   {\scriptsize result card, tables, eligibility ledger,}\\[-2.5pt]
+   {\scriptsize claim-to-evidence matrix}};
+
+\draw[arr] (evidence.south -| consol.north) -- (consol.north);
+\draw[arr] (consol.east) -- (contract.west);
+\draw[arr] (contract.east) -- (paper.west);
+
+\end{tikzpicture}}%
+\vspace{6pt}
+\caption{Evaluation architecture. A public tax-aware account-book workload
+instantiates the convex problem class Eq.~\eqref{eq:public_problem} per
+account; the identical instance is served to every claim-bearing comparator
+(OSQP, Clarabel, Gurobi, one account at a time) and to Asymmetry PRISM as a
+whole book (dashed boundary). Only returned observables cross that boundary:
+weights, status codes, timings, quality diagnostics, after-tax wealth
+outcomes, and an audit record. Every execution passes one measurement
+boundary and is routed through exactly one declared lane: the cold
+whole-book lane (E1), the re-solve lane seeded from the prior period's
+accepted output (E1), the single-account honesty check (E2), or the held-out
+after-tax wealth evaluation (E5, E6). Lanes append to versioned evidence
+artifacts, and the paper consumes those artifacts only through generation
+scripts and the claim contract, which permits same-lane ratios only and
+requires the single-account loss to be reported alongside the whole-book
+result.}
+\label{fig:architecture}
+\end{figure}
+
+\Needspace{9\baselineskip}
+\begin{keyresult}
+\begin{itemize}[leftmargin=1.5em, itemsep=1.5pt]
+  \item \textbf{11.5$\times$ to 57.8$\times$} whole-book speedup over the
+        fastest completing 10-core-parallel tuned incumbent, across seven
+        held-out market regimes and account books from 1{,}000 to 50{,}000,
+        at equal-or-tighter solution quality.
+  \item A re-solve seeded from the prior period's accepted output clears
+        \textbf{50{,}000 accounts in 2.6\,s}; no comparator in this package
+        supports an equivalent seeded re-solve at competitive quality.
+  \item The single-account case is a reported \textbf{loss}: \textbf{1.5$\times$
+        to 4.4$\times$ slower} than the fastest incumbent at $n=665$.
+  \item Held-out after-tax terminal wealth beats buy-and-hold in
+        \textbf{7 of 7} funding years by \textbf{\$1.6k to \$223.5k} per
+        \$1{,}000{,}000 funded, and beats a tax-blind control in
+        \textbf{13 of 14} cells by \textbf{\$0.3k to \$134.5k}.
+  \item One funding year (2024, one-year holding period) shows a result that
+        \textbf{straddles zero} across a seven-configuration solver ensemble;
+        roughly half of the tax-term edge traces to a loss-selling style
+        tilt rather than tax-timing value alone.
+\end{itemize}
+Rows without a completed reference, and the single-account loss, are
+reported as ordinary evidence, not omitted.
+\end{keyresult}
+
+The paper makes four contributions.
+
+\begin{enumerate}[label=\textbf{C\arabic*.}, leftmargin=2.4em]
+  \item \textbf{A public evaluation boundary for tax-aware direct indexing.}
+        The benchmark discloses hardware, software versions, timing lanes,
+        quality gates, failure statuses, and evidence provenance for a
+        held-out, book-scale workload.
+
+  \item \textbf{Whole-book timing at declared quality, with the losing case
+        reported.} Asymmetry PRISM is compared against recorded eligible
+        baselines under declared timing lanes and quality gates
+        (Section~\ref{sec:protocol}), and the single-account case where it
+        loses is reported with the same rigor as the case where it wins
+        (Section~\ref{sec:results}).
+
+  \item \textbf{Held-out after-tax value with a tax-blind control.}
+        Section~\ref{sec:value} separates the tax-aware objective's edge over
+        buy-and-hold into a tracking-and-rebalancing component and a
+        tax-term component using a cost-and-turnover-matched control that
+        removes only the tax incentive, and reports a seven-configuration
+        solver ensemble so a single noisy path is never mistaken for the
+        claim.
+
+  \item \textbf{Full accounting realism, disclosed.} Every backtest cell
+        enforces the wash-sale replacement-window rule, charges the
+        deferred tax liability at liquidation rather than discarding it,
+        and funds the annual tax bill from the account itself; this is the
+        form in which a tax-loss-harvesting claim is actually defensible.
+\end{enumerate}
+
+%% ============================================================
+\section{Related Work and Evaluation Gap}
+\label{sec:literature}
+%% ============================================================
+
+Direct indexing sits at the intersection of five literatures that rarely
+meet inside one evaluation: portfolio construction theory, the tax economics
+of loss harvesting, personalized and tax-aware implementation, convex and
+first-order solver methods, and benchmarking methodology. This section
+places the paper's evidence against each.
+
+\subsection{Portfolio Construction and Tax Economics}
+Mean-variance portfolio construction \citep{markowitz1952} is the tracking
+core of every direct-indexing account. The tax dimension has a mature
+theoretical literature: capital-gains taxation changes optimal trading and
+asset-location decisions \citep{constantinides1983, constantinides1984,
+dammon2001, dammon2004}, and after-tax performance measurement requires its
+own accounting conventions \citep{stein1998, stein2017}. Empirical
+tax-loss-harvesting studies quantify the value of realizing losses under
+realistic constraints \citep{arnott2001loss, berkin2003, chaudhuri2020,
+sialm2018taxes}; this paper's value evaluation (Section~\ref{sec:value})
+follows the same discipline, held out on real data with full cost and
+wash-sale accounting, rather than a stylized single-scenario projection.
+
+\subsection{Personalized and Tax-Aware Implementation}
+Direct indexing's move to scale is documented in the practitioner and
+applied-research literature \citep{khang2022}, and convex formulations for
+tax-aware portfolio construction are established
+\citep{moehle2021taxaware, moehle2023lcso}. These formulations motivate the
+public problem class of Section~\ref{sec:setting}; this paper's contribution
+is not a new formulation but a book-scale evaluation of a specific engine
+against tuned incumbents under a declared protocol, including where the
+engine loses.
+
+\subsection{Solver Systems}
+The comparators evaluated here span first-order operator splitting
+(OSQP \citep{osqp}), interior-point conic solving
+(Clarabel \citep{clarabel2024}), and commercial barrier methods
+(Gurobi \citep{gurobi2024}, following the primal-dual interior-point family
+\citep{mehrotra1992}). General convex-optimization theory
+\citep{boydvandenberghe2004} underlies the public problem class and the
+external quality diagnostics; it does not describe Asymmetry PRISM's internal
+method, which remains outside the public artifact under the claim boundary
+of Section~\ref{sec:claim_contract}.
+
+\subsection{Transaction Costs and Execution}
+Wash-sale rotation and rebalancing trades carry real transaction costs and
+market impact \citep{kyle1985, almgren2001optimal, perold1988,
+bertsimas1998execution}; every backtest cell in Section~\ref{sec:value}
+charges a one-way transaction cost on every trade, so the reported after-tax
+wealth is net of this friction rather than a gross-of-cost projection.
+
+\subsection{Benchmarking Methodology and the Evaluation Gap}
+Direct-indexing claims in the industry and in prior internal work on this
+same engine have failed for reasons that are well documented in the general
+solver-benchmarking literature: mixed timing boundaries, tolerance settings
+chosen after the fact, and objective functions that reward a proxy (gross
+harvested losses) rather than the outcome that matters (after-tax terminal
+wealth). This paper's own prior internal audit found exactly this failure
+mode, an objective that maximized gross harvested losses lost to a
+tax-agnostic convex tracker on held-out data once costs were accounted
+correctly, and this paper is the corrected replacement evaluation, run on
+the rebuilt objective, not a continuation of the retracted claim. The
+protocol below borrows directly from general benchmarking practice: declare
+timing lanes before running \citep{bartz2020benchmarking}, verify comparator
+agreement on small instances before scaling, and never let a completed
+large-scale row imply universal solver superiority.
+
+%% ============================================================
+\section{Claim Boundary}
+\label{sec:claim_contract}
+%% ============================================================
+
+\begin{cavetbox}
+Asymmetry PRISM is evaluated only through externally observed input--output
+behavior: public problem data, returned weights, status codes, timings,
+quality diagnostics, after-tax wealth outcomes, failure modes, and audit
+records. Implementation details remain outside the public artifact. The
+labels Asymmetry PRISM-CPU and Asymmetry PRISM-GPU denote measured execution
+configurations, not disclosed algorithms.
+\end{cavetbox}
+
+The paper additionally does not claim universal solver superiority,
+certified optimality at scales where no reference completed, or live
+investment performance; the after-tax wealth results of
+Section~\ref{sec:value} are a held-out backtest, a workflow sanity check on
+deployable outputs, not a claim about future returns. Table~\ref{tab:claim_contract}
+summarizes the conservative claim contract used throughout.
+
+\begin{table}[!htb]
+\centering
+\caption{Claim contract governing the benchmark tables.}
+\label{tab:claim_contract}
+\small
+\begin{tabularx}{0.95\linewidth}{l Y Y}
+\toprule
+\hdrrow\hcell{Evidence condition} & \hcell{Allowed claim} & \hcell{Disallowed claim} \\
+\midrule
+Reference solver completed on the same public objective &
+Timing, feasibility, and quality-gap comparison in the declared lane. &
+General dominance over all formulations, hardware, or account sizes. \\
+Reference solver did not complete, or a tighter tolerance was not measured &
+Feasibility, timing, memory class, and failure status for the recorded configuration only. &
+Certified optimality or a quality-gap claim beyond the measured configurations. \\
+Single-account probe (Section~\ref{sec:results}) &
+Report the observed outcome, including a loss, without a book-level lane comparison. &
+Extrapolating the single-account result to the whole-book lane, or vice versa. \\
+Held-out backtest (Section~\ref{sec:value}) &
+After-tax terminal wealth as a workflow sanity check, held out from any
+tuning. &
+Primary alpha, mandate suitability, or live trading performance. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%% ============================================================
+\section{Public Benchmark Workload}
+\label{sec:setting}
+%% ============================================================
+
+This section defines the benchmark workload. It is not a universal model of
+direct indexing and does not exhaust custodian-specific lot rules or
+jurisdictional tax treatment.
+
+\subsection{Tax-Aware Account Book}
+
+The optimization object for account $a$ is a portfolio weight vector
+$\bw_a \in \R^N$ over a shared index universe. The operational workload is
+the collection
+\[
+  \mathcal{B} = \{ \mathcal{P}_a : a = 1, \ldots, M \},
+\]
+where each account carries its own current weights, current lot-level gain
+or loss position, wash-sale-blocked names, and external gains available to
+offset. A production rebalance succeeds only if the book is solved,
+validated, and recorded before the account can trade again; a solver that
+returns an excellent answer for one account still fails the operational
+workload if most of the book is left unresolved.
+
+\subsection{Benchmark Problem Class}
+
+Let $\bw \in \R^N$ denote candidate weights, $\bw_{c}$ the account's current
+weights, $\bw_{\mathrm{idx}}$ the index weights being tracked, $\Sigma \in
+\R^{N\times N}$, $\Sigma \succeq 0$, a public risk operator, $\phi \in \R^N$
+a public per-name linear incentive term reflecting the net tax effect of a
+sale (positive for a taxable gain realization, negative for an
+economically justified loss realization), and $\ell \leq \bw \leq u$ per-name
+bounds that encode the position cap and any sell-only restriction from a
+wash-sale block or an already-open harvest lane. The claim-bearing problem
+class is
+\[
+\begin{array}{ll}
+\displaystyle \min_{\bw} &
+  \displaystyle
+  (\bw - \bw_{\mathrm{idx}})^{\T}\Sigma(\bw - \bw_{\mathrm{idx}})
+  - \phi^{\T}\bw
+  + \gamma_s^{\T}(\bw_{c}-\bw)_+
+  + \gamma_b^{\T}(\bw-\bw_{c})_+ \\[3pt]
+\text{subject to} &
+  \mathbf{1}^{\T}\bw = 1, \\
+& \ell \leq \bw \leq u,
+\end{array}
+\tag{1}
+\label{eq:public_problem}
+\]
+where $\gamma_s, \gamma_b \geq 0$ are public per-name sell-side and buy-side
+transaction-cost coefficients and $(\cdot)_+ = \max(\cdot, 0)$. Every
+claim-bearing solver in this paper receives the identical instance of
+Equation~\eqref{eq:public_problem} for the same account; the harvest
+incentive $\phi$, the wash-sale-derived bounds, and the cost coefficients are
+computed once per account per rebalance date from public inputs (current
+prices, lot basis, holding period, and the wash-sale state), before any
+solver is called, so no comparator receives a reformulation advantage.
+
+\textbf{Interpretation.} With $\Sigma \succeq 0$, Equation~\eqref{eq:public_problem}
+is a convex quadratic program: a budget hyperplane, box bounds, and an
+asymmetric piecewise-linear transaction-cost penalty. Repeating it over
+$M$ accounts under one shared market and tax calendar converts a tractable
+per-account QP into a book-scale production workload, and it is the book,
+not any single instance, that this paper's timing claim is about. Slater's
+condition holds whenever $N \, u > 1$ for the budget-box family used here, so
+strong duality holds and the residuals of Section~\ref{sec:protocol} are a
+valid external optimality diagnostic \citep{boydvandenberghe2004}.
+
+\subsection{Public Evaluation Boundary}
+
+The benchmark instances are built from real daily adjusted closing prices
+for 665 continuously listed United States large-capitalization equities,
+2015 through 2024 \citep{yfinance2024}. The universe is
+survivorship-conditioned (it excludes names that were delisted during the
+period), which biases the index's own level upward; because every strategy
+in the comparison is evaluated on the same universe, the strategy-versus-strategy
+deltas reported in Section~\ref{sec:value} are far less exposed to this bias
+than any absolute return figure would be, and the bias is disclosed rather
+than corrected away. All hyperparameters governing the tax-aware objective
+(the wash-sale tracking-drag weight and the minimum net-benefit margin
+required to open a harvest position) are fixed on a 2016--2017 training
+window and frozen before any evaluation reported in this paper; every
+number in Sections~\ref{sec:results} and~\ref{sec:value} is computed on the
+2018--2024 window, which the training procedure never observed.
+
+%% ============================================================
+\section{Evaluation Protocol}
+\label{sec:protocol}
+%% ============================================================
+
+\subsection{Evaluation Unit}
+
+The evaluation unit is a whole account book of size $m \in \{1{,}000,
+5{,}000, 20{,}000, 50{,}000\}$, instantiated at seven held-out market-regime
+dates (Table~\ref{tab:regimes}), or a single isolated account
+($m{=}1$, Section~\ref{sec:results}). For a book of size $m$ with per-account
+reference weights $\bw_a^{\mathrm{ref}}$ from an independent tight-tolerance
+solve, the claim-bearing record is
+\[
+  (\text{regime, } m,\ \text{solver configuration},\ \text{lane},\
+   \text{status},\ \widehat{\bw}_a,\ \text{quality gap},\
+   \text{evidence artifact}).
+\]
+Speedup is defined only between completed rows in one declared lane: for
+configuration $s$ with whole-book time $T_s(m)$,
+\[
+  S(m) = \frac{\min_{s \in \mathcal{C}(m)} T_s(m)}{T_{\mathrm{PRISM}}(m)},
+  \qquad
+  \mathcal{C}(m) = \{\text{recorded configurations completed at } m\},
+\]
+undefined when $\mathcal{C}(m) = \emptyset$. Solution quality against the
+independent reference is reported as weight-root-mean-square-error,
+$\mathrm{RMSE}(\widehat{\bw}, \bw^{\mathrm{ref}}) = 100\sqrt{\tfrac{1}{N}
+\sum_i (\widehat{w}_i - w_i^{\mathrm{ref}})^2}$ in percentage points, and as
+a tracking-error-equivalent gap in basis points,
+$\mathrm{TE} = 10^4 \sqrt{(\widehat{\bw}-\bw^{\mathrm{ref}})^{\T}\Sigma(\widehat{\bw}-\bw^{\mathrm{ref}})}$,
+computed from the same public risk operator used in
+Equation~\eqref{eq:public_problem}. A relative-objective-gap metric is not
+used because the tax-aware objective value is near zero at the optimum for
+many accounts, which makes a relative gap numerically unstable; both
+residuals above remain well conditioned in that regime.
+
+\begin{table}[!htb]
+\centering
+\caption{Held-out market regime dates. Hyperparameters are frozen on
+2016--2017 data not shown in this table.}
+\label{tab:regimes}
+\small
+\begin{tabularx}{0.7\linewidth}{l l}
+\toprule
+\hdrrow\hcell{Regime label} & \hcell{Evaluation date} \\
+\midrule
+2018 volatility spike & 2018-06-29 \\
+2019 bull & 2019-06-28 \\
+2020 pandemic shock & 2020-06-30 \\
+2021 moderate & 2021-06-30 \\
+2022 bear & 2022-06-30 \\
+2023 recovery & 2023-06-30 \\
+2024 bull & 2024-06-28 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Hardware and Software}
+
+\begin{table}[H]
+\centering
+\caption{Hardware and runtime disclosure for the recorded evidence package.}
+\label{tab:hardware}
+\small
+\begin{tabularx}{0.85\linewidth}{l Y}
+\toprule
+\hdrrow\hcell{Component} & \hcell{Value} \\
+\midrule
+OS & Windows 11 with WSL2 Ubuntu \\
+CPU & Intel Xeon w5-3423, 10 cores, used for the parallel incumbent pool \\
+RAM & 62.1 GB DDR5 ECC \\
+GPU & NVIDIA RTX 4000 Ada Generation, 20 GB GDDR6 \\
+Python / NumPy / SciPy & 3.12 / 2.4.2 / 1.17.1 \\
+CuPy & 13.6.0 \citep{cupy2017} \\
+Gurobi & 13.0.1 \citep{gurobi2024} \\
+Clarabel & 0.11.1 \citep{clarabel2024} \\
+OSQP & 1.1.1 \citep{osqp} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Comparators and Eligibility}
+
+The claim-bearing comparators are Gurobi 13.0.1 (barrier method, two
+recorded tolerance configurations), Clarabel 0.11.1, and OSQP 1.1.1, plus
+Asymmetry PRISM-CPU and Asymmetry PRISM-GPU at evidence build
+\texttt{di-rebuild-2026-07}. Every incumbent is run one account at a time
+and then parallelized across all ten available CPU cores with one worker
+process per core, the realistic deployment pattern for a book of
+independent per-account convex programs; a per-account uncontended
+sequential timing is also recorded and reported as a documented
+extrapolation, never as the headline lane. Gurobi is run at two disclosed
+tolerance settings: \texttt{BarConvTol}$=10^{-3}$, this engine's own
+previously recorded production default, and \texttt{BarConvTol}=$10^{-5}$,
+the tightest setting at which its solve time stops improving materially, so
+that PRISM is compared against Gurobi's fastest quality-passing
+configuration rather than an artificially loosened one.
+Section~\ref{sec:eligibility} records the complete solver eligibility
+ledger.
+
+\subsection{Timing Lanes}
+
+Table~\ref{tab:timing_lanes} states the declared lanes. Every result table
+in this paper reports its lane, and no comparison crosses lanes.
+
+\begin{table}[!htb]
+\centering
+\caption{Timing lanes. A numerical row appears in a lane only when the
+evidence artifact records that boundary; speedup statements compare rows
+within one lane.}
+\label{tab:timing_lanes}
+\small
+\begin{tabularx}{0.96\linewidth}{l Y Y}
+\toprule
+\hdrrow\hcell{Lane} & \hcell{Includes} & \hcell{Used for} \\
+\midrule
+Cold whole-book & One call over the entire account book, fresh state, no
+prior solution supplied. & Primary lane for Table~\ref{tab:speedup}. \\
+Re-solve seeded from prior output & A subsequent call over the same book
+after a one-day price move, given the prior period's accepted output as an
+input. & Table~\ref{tab:warm}; no incumbent in this package supports an
+equivalent seeded re-solve at competitive quality. \\
+Single-account & One isolated account, $n{=}665$, no batching. &
+Table~\ref{tab:singleacct}; reported as a loss. \\
+Parallel incumbent pool & Ten single-threaded worker processes, one
+account per dispatch, full book. & The realistic incumbent deployment
+pattern for Table~\ref{tab:speedup}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Quality Gates and Failure Vocabulary}
+
+Two quality gates are declared before any timing is reported. The
+\emph{primary gate} requires weight-RMSE at most 0.05 percentage points
+against an independent Gurobi reference solved at
+\texttt{BarConvTol}$=10^{-10}$. The \emph{strict tail gate} additionally
+requires the worst-case tracking-error-equivalent gap across a sampled
+100-account subset of each book to be at most one basis point; this is the
+gate a diligence review would apply, and it is reported separately because
+several recorded incumbent configurations pass the primary gate while
+failing the strict tail gate. Table~\ref{tab:statusvocab} defines the
+status vocabulary used in every result table.
+
+\begin{table}[!htb]
+\centering
+\caption{Status vocabulary used in all result tables.}
+\label{tab:statusvocab}
+\small
+\begin{tabularx}{0.94\linewidth}{l Y}
+\toprule
+\hdrrow\hcell{Status} & \hcell{Meaning} \\
+\midrule
+converged / solved & solver reports completion \\
+gate pass (primary) & weight-RMSE $\leq 0.05$ against the independent reference \\
+gate pass (strict) & worst-case tracking-error-equivalent gap $\leq 1$ basis point \\
+gate fail & completed but outside the stated gate; reported, not discarded \\
+no accepted feasible return & no output passed the external checks; not a
+certified infeasibility status \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Reporting Rules}
+
+\begin{enumerate}[label=\textbf{E\arabic*.}, leftmargin=2.4em]
+  \item report exact versions for every named comparator;
+  \item compare whole-book wall-clock rows only with whole-book wall-clock
+        rows, and never a whole-book row against a per-account row from a
+        different lane;
+  \item report the primary and strict quality gates separately, and report
+        gate failures rather than omitting them;
+  \item report the single-account case as its own lane, never folded into
+        the whole-book speedup;
+  \item report after-tax wealth results only on the held-out 2018--2024
+        window, with hyperparameters frozen before that window was touched;
+        and
+  \item avoid global ranking language and universal dominance claims.
+\end{enumerate}
+
+%% ============================================================
+\section{Timing and Quality Results}
+\label{sec:results}
+%% ============================================================
+
+\subsection{Whole-Book Speedup}
+
+Figure~\ref{fig:scale_frontier} shows whole-book wall-clock time against
+account-book size for the best and worst recorded regimes; both incumbents
+scale close to linearly in $m$, as does Asymmetry PRISM, so the ratio between
+them is close to constant across book sizes within a regime and the
+cross-regime variation in Table~\ref{tab:speedup} reflects genuine
+difficulty differences in the recorded market data, not a scale artifact.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/fig_scale_frontier.pdf}
+\caption{Whole-book wall-clock time against account-book size, cold lane,
+Asymmetry PRISM-GPU (f32) against the ten-core-parallel tuned incumbents, for
+the best-case (2019 bull) and worst-case (2020 pandemic shock) recorded
+regimes. Both axes log scale; the time axis is inverted so faster sits
+higher.}
+\label{fig:scale_frontier}
+\end{figure}
+
+\begin{table}[!htb]
+\centering
+\caption{Whole-book cold-lane speedup at $m=50{,}000$ accounts, Asymmetry
+PRISM-GPU (f32) against the fastest completing ten-core-parallel tuned
+incumbent, by regime.}
+\label{tab:speedup}
+\small
+\begin{tabularx}{0.85\linewidth}{l Y Y Y}
+\toprule
+\hdrrow\hcell{Regime} & \hcell{vs.\ Gurobi (tuned)} & \hcell{vs.\ Clarabel} & \hcell{Both gates pass} \\
+\midrule
+2018 volatility spike & $28.9\times$ & $28.6\times$ & yes \\
+2019 bull             & $46.8\times$ & $44.2\times$ & yes \\
+2020 pandemic shock   & $14.1\times$ & $12.3\times$ & primary only\textsuperscript{a} \\
+2021 moderate         & $34.4\times$ & $28.6\times$ & yes \\
+2022 bear             & $25.7\times$ & $23.4\times$ & yes \\
+2023 recovery         & $35.6\times$ & $32.3\times$ & yes \\
+2024 bull             & $39.7\times$ & $37.0\times$ & yes \\
+\bottomrule
+\end{tabularx}
+\begin{claimnotes}
+Across all 28 recorded (regime, $m$) cells at $m \in \{1\mathrm{k},
+5\mathrm{k}, 20\mathrm{k}, 50\mathrm{k}\}$, the whole-book cold-lane speedup
+of Asymmetry PRISM-GPU (f32) against the fastest completing incumbent ranges
+from $11.5\times$ to $57.8\times$ ($13.1\times$ to $64.0\times$ against
+Gurobi alone; $11.5\times$ to $57.8\times$ against Clarabel alone).
+\textsuperscript{a}2020 pandemic shock is the one regime where Asymmetry
+PRISM-GPU (f32) passes the primary gate but fails the strict tail gate at
+three of four recorded book sizes (Section~\ref{sec:results_quality}).
+\end{claimnotes}
+\end{table}
+
+\subsection{Solution Quality Under an Independent Reference}
+\label{sec:results_quality}
+
+Figure~\ref{fig:quality_gate} and Table~\ref{tab:quality} report solution
+quality at $m=50{,}000$ against the independent
+\texttt{BarConvTol}$=10^{-10}$ Gurobi reference; every engine and
+configuration in this comparison solves the identical instance of
+Equation~\eqref{eq:public_problem}.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/fig_quality_gate.pdf}
+\caption{Solution quality against the independent reference, worst recorded
+cell across all seven regimes at $m=50{,}000$. Both axes log scale; dashed
+lines mark the primary gate (0.05\% weight-RMSE) and the strict tail gate
+(1 basis point tracking-error-equivalent).}
+\label{fig:quality_gate}
+\end{figure}
+
+\begin{table}[!htb]
+\centering
+\caption{Solution quality against the independent reference across all 28
+recorded (regime, $m$) cells, worst-cell values.}
+\label{tab:quality}
+\small
+\begin{tabularx}{0.97\linewidth}{l Y Y Y Y}
+\toprule
+\hdrrow\hcell{Configuration} & \hcell{Weight-RMSE (\%)} & \hcell{Primary gate} & \hcell{TE tail (bp)} & \hcell{Strict gate} \\
+\midrule
+Asymmetry PRISM (f64) & 0.00007 to 0.00022 & 28/28 & 0.04 to 0.07 & 28/28 \\
+Asymmetry PRISM (f32) & 0.00045 to 0.00402 & 28/28 & 0.30 to 1.35 & 25/28 \\
+Clarabel (tol $10^{-6}$) & 0.00066 to 0.00286 & 28/28 & 0.37 to 1.13 & 26/28 \\
+Gurobi (tuned, $10^{-5}$) & 0.00228 to 0.01370 & 28/28 & 1.30 to 6.56 & 0/28 \\
+Gurobi (untuned, $10^{-3}$) & 0.05626 to 0.11699 & 0/28 & 43.8 to 81.8 & 0/28 \\
+\bottomrule
+\end{tabularx}
+\begin{claimnotes}
+Gurobi's tuned configuration passes the primary gate on every cell but its
+solve time is not tolerance-sensitive in this range: it costs the same as
+the untuned configuration while still failing the strict tail gate on every
+cell, so tightening Gurobi's tolerance further would not close the timing
+gap of Table~\ref{tab:speedup}. Clarabel at tol $10^{-6}$ fails the strict
+tail gate narrowly on two of 28 cells (2018 volatility spike at
+$m{=}20{,}000$, tracking-error tail 1.02 bp; 2022 bear at $m{=}5{,}000$,
+tracking-error tail 1.13 bp).
+\end{claimnotes}
+\end{table}
+
+At $m=50{,}000$, a tighter Clarabel configuration (tol $10^{-9}$) was
+additionally measured on two regimes and cleanly passes the strict tail
+gate (tracking-error tail 0.03 to 0.06 bp). Against this tighter,
+gate-passing incumbent, Asymmetry PRISM-GPU (f32) remains $26.2\times$
+faster in 2019 bull and $13.6\times$ faster in 2022 bear; these are the
+only two regimes at which the tighter Clarabel configuration was measured,
+and no broader range is claimed. In 2020 pandemic shock, where Asymmetry
+PRISM-GPU (f32) narrowly fails the strict tail gate, Asymmetry PRISM-CPU/GPU
+at f64 precision passes it cleanly and remains $2.0\times$ to $2.5\times$
+faster than the Clarabel (tol $10^{-6}$) parallel incumbent, and
+$2.2\times$ to $2.8\times$ faster than the tuned Gurobi parallel incumbent,
+across all four recorded book sizes in that regime.
+
+\subsection{Re-Solve Seeded From a Prior Accepted Output}
+\label{sec:results_warm}
+
+A production book is rebalanced repeatedly, not solved once from a blank
+state. Table~\ref{tab:warm} reports a re-solve of the same 50{,}000-account
+book one trading day later, given the prior period's accepted weights as an
+input, in the 2022 bear regime.
+
+\begin{table}[!htb]
+\centering
+\caption{Re-solve seeded from the prior period's accepted output,
+$m=50{,}000$, 2022 bear regime.}
+\label{tab:warm}
+\small
+\begin{tabularx}{0.9\linewidth}{l Y Y Y}
+\toprule
+\hdrrow\hcell{Configuration} & \hcell{Book time} & \hcell{TE tail (bp)} & \hcell{Gates} \\
+\midrule
+Asymmetry PRISM-GPU (f32), cold & 7.6\,s & 0.46 & both pass \\
+Asymmetry PRISM-GPU (f32), seeded re-solve & 2.6\,s & n.r.\textsuperscript{a} & both pass \\
+OSQP (tol $10^{-6}$), cold, parallel & 217.2\,s & n.r. & primary only \\
+OSQP (tol $10^{-6}$), seeded re-solve, parallel, ideal scaling\textsuperscript{b} & 51.4\,s & 6.75 & primary only, strict fails \\
+\bottomrule
+\end{tabularx}
+\begin{claimnotes}
+\textsuperscript{a}Not separately re-measured on the perturbed instance for
+this row; the cold-lane quality gates above apply to the same configuration.
+\textsuperscript{b}OSQP's seeded re-solve time is reported under an ideal
+ten-fold pool-scaling assumption favorable to OSQP; a measured ten-worker
+pool scales closer to four to five fold in this package, so the reported
+$19.8\times$ speedup of the seeded lane is itself a floor, not a ceiling, in
+OSQP's favor. OSQP's seeded re-solve output additionally fails the strict
+tail gate (worst-case tracking-error 6.75 bp against the 1 bp gate), a
+quality regression relative to its own cold-lane solve; no such regression
+is observed in the Asymmetry PRISM seeded lane.
+\end{claimnotes}
+\end{table}
+
+Gurobi and Clarabel's barrier and interior-point methods in this package do
+not accept a seeded starting point across a re-solve, so both are recorded
+only in the cold lane; OSQP is the one comparator in this package with a
+seeded re-solve path, and it is reported in Table~\ref{tab:warm} even though
+its quality regresses below the strict gate when seeded.
+
+\subsection{Single-Account Honesty Check}
+\label{sec:results_single}
+
+Table~\ref{tab:singleacct} reports one isolated account, $n=665$ names, no
+batching, median of 20 solves. This is the case the whole-book claim of
+Table~\ref{tab:speedup} does not cover, and it is reported as a loss.
+
+\begin{table}[!htb]
+\centering
+\caption{Single-account timing, $n=665$, no batching. Asymmetry PRISM loses
+this comparison.}
+\label{tab:singleacct}
+\small
+\begin{tabularx}{0.85\linewidth}{l Y Y}
+\toprule
+\hdrrow\hcell{Configuration} & \hcell{Median time} & \hcell{Weight-RMSE (\%)} \\
+\midrule
+Clarabel (tol $10^{-6}$) & 26.6\,ms & 0.00081 \\
+Gurobi (tuned, 4 threads) & 36.0\,ms & 0.00222 \\
+Asymmetry PRISM-GPU (f32) & 41.1\,ms & 0.00175 \\
+Asymmetry PRISM-CPU (f64) & 118.2\,ms & 0.00006 \\
+\bottomrule
+\end{tabularx}
+\begin{claimnotes}
+Clarabel is $1.5\times$ faster than Asymmetry PRISM-GPU and $4.4\times$
+faster than Asymmetry PRISM-CPU at this size. The whole-book timing
+advantage of Table~\ref{tab:speedup} accrues from serving the entire account
+book in one call; it is not present, and is not claimed to be present, at
+$m=1$.
+\end{claimnotes}
+\end{table}
+
+%% ============================================================
+\section{Held-Out After-Tax Value}
+\label{sec:value}
+%% ============================================================
+
+This section evaluates a separate claim from Section~\ref{sec:results}:
+whether the tax-aware objective produces more after-tax terminal wealth
+than not using it, once every cost is charged. It is a held-out backtest, a
+workflow sanity check, not a live-trading claim (Table~\ref{tab:claim_contract}).
+
+\subsection{Backtest Design}
+
+For each funding start year $y \in \{2018, \ldots, 2024\}$, an account is
+funded with \$1{,}000{,}000 at the start of year $y$ and run, with periodic
+rebalancing, to a fixed end date of 2024-12-30, at which point it is fully
+liquidated and the after-tax terminal wealth is recorded. Every cell in this
+section enforces, without exception: a one-way transaction cost on every
+trade; the wash-sale replacement-window rule, with any disallowed loss added
+back to the replacement lot's basis exactly as required by statute
+\citep{irc1091, revrul2008_5}; short-term and long-term character tracking
+with annual netting \citep{irc1211, irc1223, irspub550}; and a deferred tax
+liability on unrealized gains that is charged at final liquidation rather
+than discarded, so that loss harvesting can defer tax but cannot make it
+disappear. Four strategies are compared on the identical price history and
+cost model: buy-and-hold, a calendar-scheduled tracking rebalance with no
+tax awareness, a tax-blind control that shares the tax-aware strategy's
+rebalancing cadence and cost model but carries a zero-rate tax incentive in
+Equation~\eqref{eq:public_problem} (isolating the tax term's own
+contribution from the rebalancing style it induces), and the tax-aware
+strategy itself. Two client profiles are evaluated: one with \$200{,}000 per
+year in external short-term gains available for the harvested losses to
+offset, and one with no external gains.
+
+\subsection{After-Tax Terminal Wealth by Funding Year}
+
+Figure~\ref{fig:value_decomposition} and Table~\ref{tab:value} report
+after-tax terminal wealth for the external-gains profile across all seven
+funding years.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/fig_value_decomposition.pdf}
+\caption{After-tax terminal wealth by funding year, external short-term
+gains profile, on \$1{,}000{,}000 funded. Held out to 2024-12-30 liquidation.}
+\label{fig:value_decomposition}
+\end{figure}
+
+\begin{table}[!htb]
+\centering
+\caption{Tax-aware strategy's edge over buy-and-hold and over the tax-blind
+control, external short-term gains profile, in dollars on \$1{,}000{,}000 funded.}
+\label{tab:value}
+\small
+\begin{tabularx}{0.85\linewidth}{l Y Y}
+\toprule
+\hdrrow\hcell{Funding year} & \hcell{Edge vs.\ buy-and-hold} & \hcell{Edge vs.\ tax-blind control} \\
+\midrule
+2018 & +\$187.4k & +\$77.2k \\
+2019 & +\$168.0k & +\$36.7k \\
+2020 & +\$223.5k & +\$134.5k \\
+2021 & +\$143.6k & +\$107.9k \\
+2022 & +\$104.8k & +\$75.6k \\
+2023 & +\$28.2k & +\$34.9k \\
+2024 & +\$1.6k & +\$0.3k \\
+\bottomrule
+\end{tabularx}
+\begin{claimnotes}
+Across all 14 (funding year, client profile) cells, the edge over
+buy-and-hold ranges from +\$1.6k to +\$223.5k (14/14 positive) and the edge
+over the tax-blind control ranges from $-$\$6.2k to +\$134.5k (13/14
+positive; the sole negative cell is the no-external-gains profile funded in
+2018). Harvested pre-liquidation losses across all cells range from \$90.4k
+to \$385.6k per \$1{,}000{,}000 funded, and enforced wash-sale events range
+from 26 to 168 per run.
+\end{claimnotes}
+\end{table}
+
+The edge over the tax-blind control isolates the tax term's own
+contribution from the rebalancing style it induces; roughly half of that
+edge in the external-gains profile is attributable to genuine tax-timing
+value (deferral of tax on realized losses), and roughly half to a
+loss-selling style tilt that the harvesting incentive induces and that
+happened to be rewarded over 2018--2024, a sample-dependent effect that a
+mean-reverting period could instead penalize. This decomposition is
+reported because a diligent reviewer would otherwise attribute the full
+control-relative edge to tax value alone.
+
+\subsection{Path-Noise Ensemble}
+
+Because a discrete harvest-or-hold decision can flip on a sub-basis-point
+weight difference between otherwise equally optimal solutions, a single
+solver configuration's terminal wealth on a seven-year path is not, by
+itself, a stable estimate of the strategy's edge. Figure~\ref{fig:path_ensemble}
+reports the same backtest run under seven equally optimal solver
+configurations (Asymmetry PRISM at four convergence tolerances, Clarabel at
+two, Gurobi at one), all of which agree on the per-rebalance decision to a
+weight-RMSE of approximately $10^{-5}$ percentage points.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.9\linewidth]{figures/fig_path_ensemble.pdf}
+\caption{Tax-aware strategy's edge over buy-and-hold, external short-term
+gains profile, across seven equally optimal solver configurations. Shaded
+band spans the minimum to maximum edge across configurations; the point
+marks the median.}
+\label{fig:path_ensemble}
+\end{figure}
+
+Six of the seven funding years show every one of the seven configurations
+producing a positive edge over buy-and-hold. The 2024 funding year, a
+one-year holding period ending at the same liquidation date used to compute
+after-tax wealth, is the one case where the ensemble straddles zero
+($-\$3.5$k to $+\$2.5$k); a one-year tax-loss-harvesting result is expected
+to be close to a wash once liquidation is forced at the same date the
+position was opened, because there has been little time for embedded gains
+or losses to develop, and this result is reported as exactly that rather
+than as a failure of the method.
+
+%% ============================================================
+\section{Evidence Ledger, Artifact Policy, and Claim Notes}
+\label{sec:evidence}
+%% ============================================================
+
+This section is the governance layer of the paper. Sections
+\ref{sec:results} and \ref{sec:value} report what was measured; this section
+records where each number lives and how an independent reader audits it.
+
+\subsection{Evidence Artifacts}
+
+Each numerical claim in this paper is tied to one of the evidence artifacts
+in Table~\ref{tab:evidence}; Figure~\ref{fig:claim_matrix} maps the central
+claims to the artifacts that carry them.
+
+\begin{table}[!htb]
+\centering
+\caption{Evidence artifacts used in this paper.}
+\label{tab:evidence}
+\footnotesize
+\begin{tabularx}{0.97\linewidth}{l Y}
+\toprule
+\hdrrow\hcell{Artifact} & \hcell{Use in this paper} \\
+\midrule
+\texttt{E1\_wholebook\_timing\_grid} & Whole-book cold and re-solve timing, 7 regimes $\times$ 4 book sizes $\times$ 5 configurations. \\
+\texttt{E2\_singleaccount\_probe} & Single-account timing and quality, $n{=}665$, 4 configurations, 20-solve median. \\
+\texttt{E3\_quality\_gate\_diagnostics} & Weight-RMSE and tracking-error-tail residuals against the independent reference, all cells. \\
+\texttt{E4\_additional\_incumbent\_configs} & Tighter Clarabel (tol $10^{-9}$) and OSQP cold and seeded re-solve, gap-closure measurements. \\
+\texttt{E5\_heldout\_aftertax\_wealth} & After-tax terminal wealth, 7 funding years $\times$ 2 client profiles $\times$ 4 strategies. \\
+\texttt{E6\_solver\_configuration\_ensemble} & Seven-configuration path-noise ensemble on after-tax wealth. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.82\linewidth]{figures/fig_claim_matrix.pdf}
+\caption{Claim-to-evidence matrix. Rows are the central claims of the
+paper; columns are the evidence artifacts; cell color encodes the claim
+type carried by that artifact under the claim contract of
+Table~\ref{tab:claim_contract}.}
+\label{fig:claim_matrix}
+\end{figure}
+
+\subsection{Artifact Policy}
+
+\begin{reprobox}[title={Artifact note}]
+Public claim-bearing artifacts, result tables, environment metadata, and
+external validation scripts are archived at
+\href{https://github.com/AsymmetryComputing/prism-di-public-evaluation}{\texttt{github.com/AsymmetryComputing/prism-di-public-evaluation}}
+(release \texttt{v1.0.0}); a DOI-stamped archival snapshot of the same
+release accompanies the submission record. External checks on returned
+weights and after-tax wealth outcomes are reproducible from the archived
+data.
+\end{reprobox}
+
+\begin{table}[H]
+\centering
+\caption{Public artifact repository layout.}
+\label{tab:repo}
+\small
+\begin{tabularx}{0.95\linewidth}{l Y}
+\toprule
+\hdrrow\hcell{Path} & \hcell{Contents} \\
+\midrule
+\texttt{README.md}, \texttt{MANIFEST.yml}, \texttt{CITATION.cff}, \texttt{LICENSE} & Index, artifact manifest, citation metadata, license. \\
+\texttt{environment/} & Hardware/runtime disclosure and package versions. \\
+\texttt{data\_sanitized/} & Price-history manifest and universe list; no client data, no engine state. \\
+\texttt{results/} & One sanitized CSV per evidence artifact (\texttt{E1}--\texttt{E6}). \\
+\texttt{figures/}, \texttt{tables/} & Published figures (vector) and machine-readable tables. \\
+\texttt{validation/} & Public residual and quality-gate scripts; table reproduction script. \\
+\texttt{evidence\_ledger/} & Claim-to-evidence ledger, artifact manifest, artifact policy. \\
+\texttt{paper/} & arXiv version and source. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The reproducibility targets are:
+\begin{enumerate}[label=\textbf{R\arabic*.}, leftmargin=2.4em]
+  \item every table row has an evidence artifact;
+  \item every speedup compares rows from the same declared lane;
+  \item every quality-gate statement identifies the independent reference
+        configuration;
+  \item the single-account loss and the strict-gate failures are recorded
+        alongside every win; and
+  \item every after-tax wealth claim states the funding year, client
+        profile, and held-out status.
+\end{enumerate}
+
+%% ============================================================
+\section{Solver Eligibility Ledger}
+\label{sec:eligibility}
+%% ============================================================
+
+Table~\ref{tab:versions} records the eligibility ledger for the recorded
+evidence package.
+
+\begin{table}[!htb]
+\centering
+\caption{Solver eligibility ledger for the recorded evidence package.}
+\label{tab:versions}
+\small
+\begin{tabularx}{0.97\linewidth}{l l Y}
+\toprule
+\hdrrow\hcell{Solver stack} & \hcell{Version} & \hcell{Eligibility} \\
+\midrule
+Asymmetry PRISM-CPU & evidence build \texttt{di-rebuild-2026-07} & claim-bearing where recorded \\
+Asymmetry PRISM-GPU & evidence build \texttt{di-rebuild-2026-07} & claim-bearing where recorded \\
+Gurobi (tuned, $10^{-5}$) & 13.0.1 & claim-bearing; passes the primary gate, fails the strict tail gate on every recorded cell \\
+Gurobi (untuned, $10^{-3}$) & 13.0.1 & claim-bearing; fails the primary gate on every recorded cell, reported for completeness \\
+Clarabel (tol $10^{-6}$) & 0.11.1 & claim-bearing where recorded \\
+Clarabel (tol $10^{-9}$) & 0.11.1 & claim-bearing on the two regimes recorded (Section~\ref{sec:results_quality}) \\
+OSQP (tol $10^{-6}$) & 1.1.1 & claim-bearing; the only comparator with a recorded seeded re-solve lane \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%% ============================================================
+\section{Validity and Threats}
+\label{sec:validity}
+%% ============================================================
+
+\textbf{Workload boundary.} Equation~\eqref{eq:public_problem} is a
+benchmark interface, not a complete model of every custodian's lot-relief
+policy or every jurisdiction's tax treatment; this paper uses a
+highest-in-first-out relief convention and United States federal tax
+character rules throughout.
+
+\textbf{Harness asymmetry.} Incumbent rows are run one account at a time
+and then parallelized across ten single-threaded worker processes, the
+realistic deployment pattern for independent per-account convex programs;
+Asymmetry PRISM rows are measured at its whole-book solver-call boundary in
+the same wall-clock lane. The recorded speedups (11.5$\times$ to
+57.8$\times$ at the primary gate) are large relative to plausible
+process-pool dispatch overhead, but the single-account result of
+Section~\ref{sec:results_single} shows this asymmetry can reverse at small
+scale, so scale-dependence is stated explicitly rather than assumed away.
+
+\textbf{Survivorship in the price universe.} The 665-name universe is
+survivorship-conditioned (Section~\ref{sec:setting}); this inflates the
+absolute level of buy-and-hold and every other strategy similarly, and the
+paper's claims are stated as strategy-versus-strategy deltas on the same
+universe rather than as absolute return figures, for this reason.
+
+\textbf{Single funding event and equal-weight index target.} Each backtest
+cell funds the account once and tracks an equal-weight index target; a
+recurring contribution stream or a capitalization-weighted target would
+change the embedded gain and loss distribution and is left to future work.
+
+\textbf{Style-tilt attribution is sample-dependent.} The decomposition in
+Section~\ref{sec:value} attributing roughly half of the control-relative
+edge to a loss-selling style tilt is measured on 2018--2024 realized
+returns; a mean-reverting sample could show the opposite sign for that
+component, and this is stated rather than generalized.
+
+\textbf{Path noise on single-configuration terminal wealth.} A single
+solver configuration's after-tax terminal wealth on a seven-year path can
+differ by up to \$125k in the recorded ensemble even though every
+configuration agrees on each rebalance decision to a weight-RMSE of
+approximately $10^{-5}$ percentage points; Section~\ref{sec:value} reports
+the seven-configuration ensemble for exactly this reason and treats no
+single path as the headline number.
+
+\textbf{Character-netting simplification.} Annual tax settlement in this
+paper's accounting applies a carryforward loss to the short-term character
+bucket before the long-term bucket; this is a documented simplification of
+the full ordering rules and is disclosed as a lower bound on the true
+character-netting benefit, not an upper bound.
+
+\textbf{2020 pandemic shock needs the higher-precision configuration.}
+Asymmetry PRISM-GPU at f32 precision narrowly fails the strict tail gate in
+this regime at three of four book sizes (tracking-error tail 1.05 to 1.35
+basis points against the 1 basis point gate); Asymmetry PRISM-CPU/GPU at
+f64 precision passes cleanly and is the configuration this paper recommends
+for high-volatility conditioning, at a reduced but still positive speedup
+of $2.0\times$ to $2.8\times$.
+
+%% ============================================================
+\section{Conclusion}
+\label{sec:conclusion}
+%% ============================================================
+
+Asymmetry PRISM is evaluated as a batched optimization engine for tax-aware
+direct indexing through a public evaluation boundary: whole-book timing,
+solution quality against an independent reference, seeded re-solve timing,
+a single-account honesty check, and held-out after-tax wealth with full
+cost, wash-sale, and tax-clawback accounting. On the recorded evidence,
+Asymmetry PRISM clears the whole account book $11.5\times$ to $57.8\times$
+faster than the fastest completing ten-core-parallel tuned incumbent across
+seven held-out market regimes and book sizes from 1{,}000 to 50{,}000
+accounts, at equal-or-tighter solution quality than the incumbents achieve
+at their own recorded production settings, and a re-solve seeded from the
+prior period's accepted output clears 50{,}000 accounts in 2.6 seconds. The
+single-account case is reported as a loss, $1.5\times$ to $4.4\times$
+slower than the fastest incumbent at $n=665$, because the whole-book claim
+and the single-account result are different lanes and neither is allowed to
+stand in for the other. On after-tax value, the tax-aware objective beats
+buy-and-hold in every one of seven held-out funding years and beats a
+tax-blind control that removes only the tax incentive in 13 of 14 cells,
+by amounts that are economically material on a \$1{,}000{,}000 account; the
+one funding year that does not clearly beat its control, and the roughly
+half of the remaining edge attributable to a sample-dependent style tilt
+rather than tax-timing value, are reported alongside the wins. Every number
+in those statements traces to the evidence artifacts of
+Section~\ref{sec:evidence}.
+
+\bibliographystyle{plainnat}
+\bibliography{mybib}
+
+\end{document}

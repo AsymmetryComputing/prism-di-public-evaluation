@@ -1,0 +1,45 @@
+artifact: prism-di-public-evaluation
+version: 1.0.0
+generated: 2026-07-03
+paper: "Tax-Aware Direct Indexing at Book Scale: A Batched Evaluation of Speed and After-Tax Value"
+author: Debdoot Ghosh, Asymmetry Computing
+boundary: >
+  Public evaluation boundary only. Returned weights, status codes, timings,
+  quality diagnostics, after-tax wealth outcomes, failure modes, and audit
+  records. Implementation details remain outside the public artifact.
+evidence:
+  - id: e1_wholebook_timing_grid
+    generated: 2026-07-02
+    file: results/e1_wholebook_timing_grid.csv
+  - id: e2_singleaccount_probe
+    generated: 2026-07-02
+    file: results/e2_singleaccount_probe.csv
+  - id: e3_quality_gate_diagnostics
+    generated: 2026-07-02
+    file: results/e3_quality_gate_diagnostics.csv
+  - id: e4_additional_incumbent_configs
+    generated: 2026-07-02
+    file: results/e4_additional_incumbent_configs.csv
+  - id: e5_heldout_aftertax_wealth
+    generated: 2026-07-02
+    file: results/e5_heldout_aftertax_wealth.csv
+  - id: e6_solver_configuration_ensemble
+    generated: 2026-07-02
+    file: results/e6_solver_configuration_ensemble.csv
+hardware:
+  cpu: Intel Xeon w5-3423 (10 cores, used for the parallel incumbent pool)
+  ram: 62.1 GB DDR5 ECC
+  gpu: NVIDIA RTX 4000 Ada Generation, 20 GB GDDR6
+  os: Windows 11 + WSL2 Ubuntu
+software:
+  python: "3.12"
+  numpy: 2.4.2
+  scipy: 1.17.1
+  cupy: 13.6.0
+  gurobi: 13.0.1
+  clarabel: 0.11.1
+  osqp: 1.1.1
+data:
+  universe: "665 continuously listed US large-cap equities, daily adjusted closes, 2015-2024"
+  source: "yfinance public API"
+  hyperparameter_freeze_window: "2016-01 to 2017-12 (training); all reported evaluation is 2018-2024"

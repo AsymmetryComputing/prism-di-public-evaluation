@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use these artifacts, please cite the paper."
+title: "Tax-aware direct indexing public evaluation artifacts"
+authors:
+  - family-names: Ghosh
+    given-names: Debdoot
+    affiliation: Asymmetry Computing
+date-released: 2026-07-03
+version: 1.0.0
+preferred-citation:
+  type: article
+  title: "Tax-Aware Direct Indexing at Book Scale: A Batched Evaluation of Speed and After-Tax Value"
+  authors:
+    - family-names: Ghosh
+      given-names: Debdoot
+  year: 2026

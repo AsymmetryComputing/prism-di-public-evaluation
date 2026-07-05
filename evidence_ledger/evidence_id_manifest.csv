@@ -1,0 +1,7 @@
+artifact_id,generated,file,use
+e1_wholebook_timing_grid,2026-07-02,results/e1_wholebook_timing_grid.csv,"Whole-book cold and re-solve timing, 7 regimes x 4 book sizes x 5 configurations"
+e2_singleaccount_probe,2026-07-02,results/e2_singleaccount_probe.csv,"Single-account timing and quality, n=665, 4 configurations, 20-solve median"
+e3_quality_gate_diagnostics,2026-07-02,results/e3_quality_gate_diagnostics.csv,"Weight-RMSE and tracking-error-tail residuals against the independent reference, all cells"
+e4_additional_incumbent_configs,2026-07-02,results/e4_additional_incumbent_configs.csv,"Tighter Clarabel (tol 1e-9) and OSQP cold and seeded re-solve, gap-closure measurements"
+e5_heldout_aftertax_wealth,2026-07-02,results/e5_heldout_aftertax_wealth.csv,"After-tax terminal wealth, 7 funding years x 2 client profiles x 4 strategies"
+e6_solver_configuration_ensemble,2026-07-02,results/e6_solver_configuration_ensemble.csv,"Seven-configuration path-noise ensemble on after-tax wealth"
