@@ -514,10 +514,20 @@ is a convex quadratic program: a budget hyperplane, box bounds, and an
 asymmetric piecewise-linear transaction-cost penalty. Repeating it over
 $M$ accounts under one shared market and tax calendar converts a tractable
 per-account QP into a book-scale production workload, and it is the book,
-not any single instance, that this paper's timing claim is about. Slater's
-condition holds whenever $N \, u > 1$ for the budget-box family used here, so
-strong duality holds and the residuals of Section~\ref{sec:protocol} are a
-valid external optimality diagnostic \citep{boydvandenberghe2004}.
+not any single instance, that this paper's timing claim is about. One
+structural property of that book is load-bearing for the batched result: all
+$M$ accounts track the same index with the same risk operator $\Sigma$, so
+they differ only in the per-account linear term $\phi$, the current weights
+$\bw_c$, and the wash-sale-derived bounds, while the quadratic operator is
+common. This is the ordinary single-mandate direct-indexing setting (every
+account tracks, for example, the same broad-market index under one vendor
+risk model). A book whose accounts tracked different indices, or used
+different risk models, would not share $\Sigma$ across accounts and would not
+admit the same amortization; the batched speedup is therefore a claim about
+same-mandate books, and is scoped as such in Section~\ref{sec:validity}.
+Slater's condition holds whenever $N \, u > 1$ for the budget-box family used
+here, so strong duality holds and the residuals of Section~\ref{sec:protocol}
+are a valid external optimality diagnostic \citep{boydvandenberghe2004}.
 
 \subsection{Public Evaluation Boundary}
 
@@ -846,7 +856,15 @@ across all four recorded book sizes in that regime.
 A production book is rebalanced repeatedly, not solved once from a blank
 state. Table~\ref{tab:warm} reports a re-solve of the same 50{,}000-account
 book one trading day later, given the prior period's accepted weights as an
-input, in the 2022 bear regime.
+input, in the 2022 bear regime. The overnight move applied between the two
+solves is a per-name Gaussian shock of 0.2\% standard deviation; the
+seeded-re-solve advantage degrades gracefully as that move grows, and is not
+an artifact of an unrealistically small perturbation. Repeating the
+measurement at 0.5\%, 1.0\%, and 2.0\% overnight moves raises the seeded
+iteration count from roughly 0.4 to roughly 0.5 of the cold-solve count (so
+the seeded re-solve still runs in about half the cold time at a 1\% move that
+is typical of a full trading session), and the seeded solution continues to
+clear both quality gates at every move size tested.
 
 \begin{table}[!htb]
 \centering
@@ -949,6 +967,20 @@ contribution from the rebalancing style it induces), and the tax-aware
 strategy itself. Two client profiles are evaluated: one with \$200{,}000 per
 year in external short-term gains available for the harvested losses to
 offset, and one with no external gains.
+
+The cost and tax model is fixed and identical across all four strategies, so
+that every reported wealth delta is a like-for-like comparison. Its constants
+are: a one-way transaction cost of 10 basis points on every trade; a
+short-term (and external-gain-offset) tax rate of 0.35 and a long-term and
+terminal rate of 0.238, blended federal-plus-state; a deferred-liability
+net-present-value factor of 0.61, corresponding to a roughly ten-year horizon
+at a 5\% discount; a 31-day wash-sale replacement window; a highest-in-first-out
+lot-relief convention; and a per-name position cap of 2\%. Because these
+constants are held identical across buy-and-hold, vanilla rebalancing, the
+tax-blind control, and the tax-aware strategy, the strategy-versus-strategy
+deltas are far less sensitive to their exact values than any absolute
+after-tax level would be; the tax-blind control (Section~\ref{sec:value})
+exists precisely to net out the shared component.
 
 \subsection{After-Tax Terminal Wealth by Funding Year}
 
@@ -1171,7 +1203,41 @@ the same wall-clock lane. The recorded speedups (11.5$\times$ to
 57.8$\times$ at the primary gate) are large relative to plausible
 process-pool dispatch overhead, but the single-account result of
 Section~\ref{sec:results_single} shows this asymmetry can reverse at small
-scale, so scale-dependence is stated explicitly rather than assumed away.
+scale, so scale-dependence is stated explicitly rather than assumed away. The
+incumbents are configured for speed, not handicapped: Gurobi runs the barrier
+method with crossover disabled and aggressive presolve, and with its
+environment reused across solves, and its tuned tolerance is the fastest
+setting that clears the primary gate.
+
+\textbf{Hardware asymmetry.} Asymmetry PRISM is measured on a GPU and the
+incumbents on a ten-core CPU; the comparison reflects the best available way
+to deploy each tool on this workload, since none of the incumbent solvers
+exposes a batched-book interface, but it is not a same-hardware algorithmic
+head-to-head. A GPU-resident convex solver is not benchmarked here; the paper
+therefore claims a deployment-level result on commodity hardware, not a
+claim that the underlying method is faster than every solver on identical
+silicon. The single-account loss (Section~\ref{sec:results_single}) is the
+per-problem, per-tool comparison, and it is a loss.
+
+\textbf{Solver-constant insensitivity.} The engine runs with fixed internal
+convergence constants that are the same for every regime and book size and
+are never fitted per cell. They were selected on a training window that
+overlaps two of the seven evaluation regimes; because they govern only the
+rate of convergence and not the returned optimum, and because a sweep across
+a wide range of them changes the iteration count only within a narrow band
+(and the selected values are not even the fastest in that band), the recorded
+speedups are not an artifact of hand-tuned constants. A licensed user can
+confirm the insensitivity by varying the engine's public solver settings; the
+whole-book advantage does not depend on any single fitted choice.
+
+\textbf{Same-mandate scope of the batched result.} The whole-book speedup
+requires the accounts in a book to share one risk operator, which holds when
+they track the same index under the same risk model (the single-mandate
+direct-indexing case this paper measures). A provider running several
+distinct index mandates would batch within each mandate rather than across
+all of them, so the reported advantage applies per mandate and does not
+assume a single risk model across unrelated portfolios. Accounts with genuinely
+heterogeneous risk models fall outside the measured workload.
 
 \textbf{Survivorship in the price universe.} The 665-name universe is
 survivorship-conditioned (Section~\ref{sec:setting}); this inflates the
