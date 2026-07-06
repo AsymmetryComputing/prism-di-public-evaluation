@@ -60,18 +60,20 @@ wealth outcomes, and audit records out. The evaluation covers two
 claims. On timing, across seven held-out 2018--2024 market regimes and book
 sizes from 1{,}000 to 50{,}000 accounts, Asymmetry PRISM clears the full account
 book $11.5\times$ to $57.8\times$ faster than the fastest completing
-10-core-parallel tuned incumbent (Gurobi or Clarabel) at equal-or-tighter
-solution quality (weight-root-mean-square-error at most 0.004\%, against the
-incumbents' 0.003\% to 0.117\% at their own recorded production settings); a
-warm re-solve seeded from the prior period's accepted output clears the same
-50{,}000-account book in 2.6\,s. A single isolated account-level solve does
-not win this comparison and is reported as a loss ($1.5\times$ to
-$4.4\times$ slower than the fastest incumbent), because the batch, not the
-single solve, is where the speed advantage accrues. On after-tax value, a
-held-out backtest that funds \$1{,}000{,}000 at the start of each of seven
-years (2018--2024) and runs to a fixed end date with full cost, wash-sale,
-and tax-clawback accounting shows the tax-aware strategy beating buy-and-hold
-in every year, by \$1.6k to \$223.5k on the funded amount, and beating a
+10-core-parallel tuned incumbent (Gurobi or Clarabel) at solution quality
+that clears the same production gate (PRISM worst-cell
+weight-root-mean-square-error 0.0002\% at double precision and 0.004\% at
+single precision, against 0.003\% to 0.117\% for the incumbents at their own
+recorded production settings); a warm re-solve seeded from the prior period's
+accepted output clears the same 50{,}000-account book in 2.6\,s. A single
+isolated account-level solve does not win this comparison and is reported as
+a loss ($1.5\times$ to $4.4\times$ slower than the fastest incumbent),
+because the batch, not the single solve, is where the speed advantage
+accrues. On after-tax value, a held-out backtest that funds \$1{,}000{,}000
+at the start of each of seven years (2018--2024), in two client profiles, and
+runs to a fixed end date with full cost, wash-sale, and tax-clawback
+accounting shows the tax-aware strategy beating buy-and-hold in all 14
+held-out cells, by \$1.6k to \$223.5k on the funded amount, and beating a
 cost-and-turnover-matched tax-blind control (which isolates the tax terms
 from the tracking-and-rebalancing effect) in 13 of 14 held-out cells by
 \$0.3k to \$134.5k. One year (2024, a one-year holding period) shows a result
@@ -284,14 +286,14 @@ result.}
   \item \textbf{11.5$\times$ to 57.8$\times$} whole-book speedup over the
         fastest completing 10-core-parallel tuned incumbent, across seven
         held-out market regimes and account books from 1{,}000 to 50{,}000,
-        at equal-or-tighter solution quality.
+        at solution quality inside the same production gate.
   \item A re-solve seeded from the prior period's accepted output clears
         \textbf{50{,}000 accounts in 2.6\,s}; no comparator in this package
         supports an equivalent seeded re-solve at competitive quality.
   \item The single-account case is a reported \textbf{loss}: \textbf{1.5$\times$
         to 4.4$\times$ slower} than the fastest incumbent at $n=665$.
   \item Held-out after-tax terminal wealth beats buy-and-hold in
-        \textbf{7 of 7} funding years by \textbf{\$1.6k to \$223.5k} per
+        \textbf{14 of 14} held-out cells by \textbf{\$1.6k to \$223.5k} per
         \$1{,}000{,}000 funded, and beats a tax-blind control in
         \textbf{13 of 14} cells by \textbf{\$0.3k to \$134.5k}.
   \item One funding year (2024, one-year holding period) shows a result that
@@ -753,7 +755,7 @@ incumbent, by regime.}
 \midrule
 2018 volatility spike & $28.9\times$ & $28.6\times$ & yes \\
 2019 bull             & $46.8\times$ & $44.2\times$ & yes \\
-2020 pandemic shock   & $14.1\times$ & $12.3\times$ & primary only\textsuperscript{a} \\
+2020 pandemic shock   & $14.1\times$ & $12.3\times$ & yes\textsuperscript{a} \\
 2021 moderate         & $34.4\times$ & $28.6\times$ & yes \\
 2022 bear             & $25.7\times$ & $23.4\times$ & yes \\
 2023 recovery         & $35.6\times$ & $32.3\times$ & yes \\
@@ -766,9 +768,12 @@ Across all 28 recorded (regime, $m$) cells at $m \in \{1\mathrm{k},
 of Asymmetry PRISM-GPU (f32) against the fastest completing incumbent ranges
 from $11.5\times$ to $57.8\times$ ($13.1\times$ to $64.0\times$ against
 Gurobi alone; $11.5\times$ to $57.8\times$ against Clarabel alone).
-\textsuperscript{a}2020 pandemic shock is the one regime where Asymmetry
-PRISM-GPU (f32) passes the primary gate but fails the strict tail gate at
-three of four recorded book sizes (Section~\ref{sec:results_quality}).
+\textsuperscript{a}At the $m{=}50{,}000$ book shown here, 2020 pandemic shock
+passes both gates (tracking-error tail 0.85 bp); at the three smaller book
+sizes in this regime, Asymmetry PRISM-GPU (f32) passes the primary gate but
+fails the strict tail gate by a small margin (Section~\ref{sec:results_quality}),
+which is why f64 is the recommended configuration for high-volatility
+conditioning.
 \end{claimnotes}
 \end{table}
 
@@ -827,8 +832,10 @@ gate-passing incumbent, Asymmetry PRISM-GPU (f32) remains $26.2\times$
 faster in 2019 bull and $13.6\times$ faster in 2022 bear; these are the
 only two regimes at which the tighter Clarabel configuration was measured,
 and no broader range is claimed. In 2020 pandemic shock, where Asymmetry
-PRISM-GPU (f32) narrowly fails the strict tail gate, Asymmetry PRISM-CPU/GPU
-at f64 precision passes it cleanly and remains $2.0\times$ to $2.5\times$
+PRISM-GPU (f32) narrowly fails the strict tail gate at the three smaller
+book sizes (tracking-error tail 1.05 to 1.35 bp, passing at $m{=}50{,}000$),
+Asymmetry PRISM-CPU/GPU at f64 precision passes it cleanly on every book size
+and remains $2.0\times$ to $2.5\times$
 faster than the Clarabel (tol $10^{-6}$) parallel incumbent, and
 $2.2\times$ to $2.8\times$ faster than the tuned Gurobi parallel incumbent,
 across all four recorded book sizes in that regime.
@@ -851,15 +858,16 @@ $m=50{,}000$, 2022 bear regime.}
 \toprule
 \hdrrow\hcell{Configuration} & \hcell{Book time} & \hcell{TE tail (bp)} & \hcell{Gates} \\
 \midrule
-Asymmetry PRISM-GPU (f32), cold & 7.6\,s & 0.46 & both pass \\
-Asymmetry PRISM-GPU (f32), seeded re-solve & 2.6\,s & n.r.\textsuperscript{a} & both pass \\
-OSQP (tol $10^{-6}$), cold, parallel & 217.2\,s & n.r. & primary only \\
+Asymmetry PRISM-GPU (f32), cold & 7.6\,s & 0.41 & both pass \\
+Asymmetry PRISM-GPU (f32), seeded re-solve & 2.6\,s & 0.12\textsuperscript{a} & both pass \\
+OSQP (tol $10^{-6}$), cold, parallel & 217.2\,s & 0.46 & both pass \\
 OSQP (tol $10^{-6}$), seeded re-solve, parallel, ideal scaling\textsuperscript{b} & 51.4\,s & 6.75 & primary only, strict fails \\
 \bottomrule
 \end{tabularx}
 \begin{claimnotes}
-\textsuperscript{a}Not separately re-measured on the perturbed instance for
-this row; the cold-lane quality gates above apply to the same configuration.
+\textsuperscript{a}Worst-case tracking-error tail of the Asymmetry PRISM
+seeded re-solve, measured against a tight reference solved on the same
+perturbed instance; it clears the 1 bp strict gate.
 \textsuperscript{b}OSQP's seeded re-solve time is reported under an ideal
 ten-fold pool-scaling assumption favorable to OSQP; a measured ten-worker
 pool scales closer to four to five fold in this package, so the reported
@@ -1217,14 +1225,15 @@ cost, wash-sale, and tax-clawback accounting. On the recorded evidence,
 Asymmetry PRISM clears the whole account book $11.5\times$ to $57.8\times$
 faster than the fastest completing ten-core-parallel tuned incumbent across
 seven held-out market regimes and book sizes from 1{,}000 to 50{,}000
-accounts, at equal-or-tighter solution quality than the incumbents achieve
-at their own recorded production settings, and a re-solve seeded from the
-prior period's accepted output clears 50{,}000 accounts in 2.6 seconds. The
+accounts, at solution quality inside the same production gate the incumbents
+are measured against, and a re-solve seeded from the prior period's accepted
+output clears 50{,}000 accounts in 2.6 seconds. The
 single-account case is reported as a loss, $1.5\times$ to $4.4\times$
 slower than the fastest incumbent at $n=665$, because the whole-book claim
 and the single-account result are different lanes and neither is allowed to
 stand in for the other. On after-tax value, the tax-aware objective beats
-buy-and-hold in every one of seven held-out funding years and beats a
+buy-and-hold in all 14 held-out cells (seven funding years, two client
+profiles) and beats a
 tax-blind control that removes only the tax incentive in 13 of 14 cells,
 by amounts that are economically material on a \$1{,}000{,}000 account; the
 one funding year that does not clearly beat its control, and the roughly
